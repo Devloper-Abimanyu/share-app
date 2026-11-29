@@ -1198,7 +1198,10 @@ async function start() {
     if (!/^[a-z0-9_]{3,24}$/.test(adminUsername) || adminPassword.length < 12 || adminPassword.length > 72) {
       throw new Error("ADMIN_USERNAME must be valid and ADMIN_PASSWORD must be 12–72 characters.");
     }
-    const existing = await pool.query("SELECT role FROM users WHERE username = $1", [adminUsername]);
+    const existing = await pool.query(
+      "SELECT role, password_hash FROM users WHERE username = $1",
+      [adminUsername],
+    );
     if (!existing.rowCount) {
       const passwordHash = await bcrypt.hash(adminPassword, 12);
       await pool.query(
@@ -1207,8 +1210,21 @@ async function start() {
         [adminUsername, passwordHash],
       );
       console.log(`Bootstrapped administrator account "${adminUsername}".`);
-    } else if (existing.rows[0].role !== "admin") {
-      throw new Error("ADMIN_USERNAME belongs to a non-admin account; choose a different username.");
+    } else {
+      if (existing.rows[0].role !== "admin") {
+        throw new Error("ADMIN_USERNAME belongs to a non-admin account; choose a different username.");
+      }
+      const passwordMatches = await bcrypt.compare(adminPassword, existing.rows[0].password_hash);
+      if (!passwordMatches) {
+        const passwordHash = await bcrypt.hash(adminPassword, 12);
+        await pool.query(
+          `UPDATE users
+           SET password_hash = $1, auth_version = auth_version + 1
+           WHERE username = $2`,
+          [passwordHash, adminUsername],
+        );
+        console.log(`Updated administrator password for "${adminUsername}" from deployment configuration.`);
+      }
     }
   }
   httpServer.listen(port, "0.0.0.0", () => {
